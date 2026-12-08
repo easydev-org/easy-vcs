@@ -198,13 +198,16 @@ def tasks() -> list[Task]:
                     "--build-arg HTTP_PROXY=\"${HTTP_PROXY:-}\" "
                     "--build-arg HTTPS_PROXY=\"${HTTPS_PROXY:-}\" "
                     "-t \"$tag\" -t \"$IMAGE_REF:latest\" .\n"
-                    "if [ -n \"${GITHUB_TOKEN:-}\" ]; then\n"
-                    "  echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u \"${GITHUB_ACTOR:-x}\" --password-stdin\n"
-                    "  docker push \"$tag\"\n"
-                    "  docker push \"$IMAGE_REF:latest\"\n"
-                    "else\n"
-                    "  echo 'no GITHUB_TOKEN; built image locally but did not push'\n"
+                    # Push REQUIRES a token. A missing token is a hard error, not a
+                    # silent "built but not pushed" (which used to pass as ok).
+                    "if [ -z \"${GITHUB_TOKEN:-}\" ]; then\n"
+                    "  echo '::error::no GITHUB_TOKEN in the job env; cannot push the image'\n"
+                    "  exit 1\n"
                     "fi\n"
+                    "echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u \"${GH_ACTOR:-${GITHUB_ACTOR:-x}}\" --password-stdin\n"
+                    "docker push \"$tag\"\n"
+                    "docker push \"$IMAGE_REF:latest\"\n"
+                    "echo \"pushed $tag and $IMAGE_REF:latest\"\n"
                 )),
         ),
     )
