@@ -2,8 +2,29 @@
 
 开发规范见 [DEVELOP.md](DEVELOP.md)。
 
+A Change-Native version control engine for the **VM-first platform**: the successor to
+[easyvcs](https://github.com/easydev-org/easyvcs). The data model is inherited unchanged — it was the
+part that was right and had nothing to do with Kubernetes. The deployment target is not: this runs as a
+plain server on a host or inside a VM, with no cluster assumptions.
+
+- **CI runs in a dedicated build VM**, not a BuildKit pod. easy-vcs does not run CI itself; it emits
+  HMAC-signed webhooks (`rr.opened` / `rr.synced` / `rr.merged` / `tag.created`) and
+  [easy-orchestrator](https://github.com/easydev-org/easy-orchestrator) turns an event into a build VM.
+- **Multi-replica load balancing is built in**: run several easy-vcs replicas against one Postgres and
+  the server serialises per-repo writes with advisory locks (see "Horizontal scaling" below). SQLite is
+  the single-host default.
+
+See also: [easy-registry](https://github.com/easydev-org/easy-registry) (VM images / toolchains),
+[easy-orchestrator](https://github.com/easydev-org/easy-orchestrator) (the VMs).
+
 A Change-Native version control engine, extracted from EasyLab as a standalone,
 dependency-light Go module.
+
+## CI
+
+The whole pipeline is Python, not YAML. `ci.py` defines `vet` / `test` / `build` / `webui` as
+gharunner Tasks; `.github/workflows/ci.yml` just calls gha-runner's `orchestrate.yml`. Dispatch a
+subset with `targets` (`all`, `quick`, or a task name).
 
 ## Concept
 
@@ -192,6 +213,6 @@ The server's config env (`EASY_VCS_DB_DRIVER`/`EASY_VCS_DB_DSN`, `EASY_VCS_HOME`
 
 ## Module
 
-`github.com/easydev-org/easy-vcs`. It is consumed as a library by
-`github.com/easydev-org/easy-vcs` (the server, agent bridge, and ops
-platform). Licensed under MIT (see LICENSE).
+`github.com/easydev-org/easy-vcs`. The engine is consumed as a library by
+[easy-orchestrator](https://github.com/easydev-org/easy-orchestrator) and
+[easy-registry](https://github.com/easydev-org/easy-registry). Licensed under MIT (see LICENSE).
