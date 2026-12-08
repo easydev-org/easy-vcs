@@ -283,6 +283,14 @@ func (w *Workspace) kindOf(id object.ID) object.Kind {
 }
 
 func (w *Workspace) resolvePath(t *object.Tree, path string, chosen object.ID, remove bool) (object.ID, error) {
+	return w.resolvePathEntry(t, path, chosen, object.Kind(255), object.ModeRegular, remove)
+}
+
+// resolvePathEntry is resolvePath with an explicit entry KIND and MODE. When kind
+// is 255 (sentinel) the entry kind follows the chosen object (a tree => dir, else
+// blob), which is the historical behaviour. A symlink passes kind=KindSymlink with
+// chosen = the blob holding the target path; its Mode is ignored.
+func (w *Workspace) resolvePathEntry(t *object.Tree, path string, chosen object.ID, kind object.Kind, mode object.FileMode, remove bool) (object.ID, error) {
 	var components []string
 	cur := path
 	for {
@@ -311,8 +319,17 @@ func (w *Workspace) resolvePath(t *object.Tree, path string, chosen object.ID, r
 			} else {
 				// Place the chosen object with its TRUE kind: a directory/file
 				// conflict resolves to either a blob or a whole SUBTREE, so the
-				// entry kind must follow the object, not default to blob.
-				clone.Entries[name] = object.Entry{Name: name, Kind: w.kindOf(chosen), ID: chosen}
+				// entry kind must follow the object, not default to blob. An
+				// explicit kind (symlink) overrides that.
+				ek := kind
+				if kind == object.Kind(255) {
+					ek = w.kindOf(chosen)
+				}
+				em := mode
+				if ek == object.KindTree || ek == object.KindSymlink {
+					em = object.ModeRegular // only regular files carry a mode
+				}
+				clone.Entries[name] = object.Entry{Name: name, Kind: ek, ID: chosen, Mode: em}
 			}
 			return clone, nil
 		}

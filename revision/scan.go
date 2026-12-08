@@ -56,13 +56,27 @@ func scanTreeFromFS(w *Workspace, dir string, m *ignore.Matcher) (*scanResult, e
 				tree.Entries[name] = object.Entry{Name: name, Kind: object.KindTree, ID: subID}
 				continue
 			}
+			if de.Type()&os.ModeSymlink != 0 {
+				target, lerr := os.Readlink(full)
+				if lerr != nil {
+					return nil, lerr
+				}
+				id := object.BlobID([]byte(target))
+				res.content[id] = []byte(target)
+				tree.Entries[name] = object.Entry{Name: name, Kind: object.KindSymlink, ID: id}
+				continue
+			}
 			data, err := os.ReadFile(full)
 			if err != nil {
 				return nil, err
 			}
 			id := object.BlobID(data)
 			res.content[id] = data
-			tree.Entries[name] = object.Entry{Name: name, Kind: object.KindBlob, ID: id}
+			mode := object.ModeRegular
+			if info, ierr := de.Info(); ierr == nil && info.Mode()&0o111 != 0 {
+				mode = object.ModeExec
+			}
+			tree.Entries[name] = object.Entry{Name: name, Kind: object.KindBlob, ID: id, Mode: mode}
 		}
 		return tree, nil
 	}

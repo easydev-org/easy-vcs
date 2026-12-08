@@ -228,7 +228,23 @@ func (b *builder) treeFor(treeID object.ID) (plumbing.Hash, error) {
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
-			gt.Entries = append(gt.Entries, gitobject.TreeEntry{Name: e.Name, Mode: filemode.Regular, Hash: bh})
+			mode := filemode.Regular
+			if e.Mode == object.ModeExec {
+				mode = filemode.Executable
+			}
+			gt.Entries = append(gt.Entries, gitobject.TreeEntry{Name: e.Name, Mode: mode, Hash: bh})
+		case object.KindSymlink:
+			// git stores a symlink as a blob whose content is the target, with mode
+			// 120000. Our blob already holds the target path.
+			data, err := b.ws.ReadBlob(e.ID)
+			if err != nil {
+				return plumbing.ZeroHash, err
+			}
+			bh, err := b.blobBytes(e.ID, data)
+			if err != nil {
+				return plumbing.ZeroHash, err
+			}
+			gt.Entries = append(gt.Entries, gitobject.TreeEntry{Name: e.Name, Mode: filemode.Symlink, Hash: bh})
 		case object.KindConflict:
 			// A conflicted file is served as its marker text (same as /raw).
 			text, err := b.ws.RenderConflict(e.ID)

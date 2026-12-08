@@ -55,21 +55,28 @@ func (s *Server) handleTree(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
-// treeEntryView renders one tree entry (name/kind/size/path).
+// treeEntryView renders one tree entry (name/kind/size/path/mode).
 func treeEntryView(ws *revision.Workspace, e object.Entry, path string) map[string]any {
 	kind := "file"
 	if e.Kind == object.KindTree {
 		kind = "dir"
 	} else if e.Kind == object.KindConflict {
 		kind = "conflict"
+	} else if e.Kind == object.KindSymlink {
+		kind = "symlink"
 	}
 	var size int
-	if e.Kind == object.KindBlob {
+	if e.Kind == object.KindBlob || e.Kind == object.KindSymlink {
 		if data, err := ws.ReadBlob(e.ID); err == nil {
 			size = len(data)
 		}
 	}
-	return map[string]any{"name": e.Name, "path": path, "kind": kind, "size": size, "sha": e.ID.String()}
+	mode := "644"
+	if e.Mode == object.ModeExec {
+		mode = "755"
+	}
+	return map[string]any{"name": e.Name, "path": path, "kind": kind, "size": size,
+		"mode": mode, "sha": e.ID.String()}
 }
 
 // joinPath joins a directory prefix and a child name with a slash.
@@ -582,8 +589,21 @@ func entryKindName(k object.Kind) string {
 		return "dir"
 	case object.KindConflict:
 		return "conflict"
+	case object.KindSymlink:
+		return "symlink"
 	default:
 		return "file"
+	}
+}
+
+// modeFromString maps the wire "mode" string to a FileMode. "755" or "exec" means
+// executable; everything else (empty, "644", "100644") is a regular file.
+func modeFromString(s string) object.FileMode {
+	switch s {
+	case "755", "100755", "exec", "executable":
+		return object.ModeExec
+	default:
+		return object.ModeRegular
 	}
 }
 

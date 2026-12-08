@@ -50,6 +50,11 @@ type FileOp struct {
 	Content string `json:"content"`
 	// ContentBytes is base64; it wins over Content and is binary-safe.
 	ContentBytes string `json:"content_bytes"`
+	// Mode is "755" (or "exec") to mark the file executable. Empty/0644 = regular.
+	Mode string `json:"mode,omitempty"`
+	// Symlink, when true, makes this entry a symbolic link whose target is Content
+	// (or the decoded ContentBytes). Mode is ignored for a symlink.
+	Symlink bool `json:"symlink,omitempty"`
 }
 
 // CommitReq is the body of POST …/commit (working-copy-free write path). The

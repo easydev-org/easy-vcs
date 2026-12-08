@@ -232,7 +232,8 @@ func commitSpecs(files []commitFileOp) ([]revision.FileChangeSpec, error) {
 			} else {
 				content = []byte(f.Content)
 			}
-			out = append(out, revision.FileChangeSpec{Path: p, Content: content})
+			out = append(out, revision.FileChangeSpec{Path: p, Content: content,
+				Mode: modeFromString(f.Mode), Symlink: f.Symlink})
 		case "delete":
 			out = append(out, revision.FileChangeSpec{Path: p, Delete: true})
 		default:

@@ -47,8 +47,27 @@ func (w *Workspace) materializeTree(t *object.Tree, dir string) error {
 			}
 			continue
 		}
-		if err := os.WriteFile(full, data.Blob, 0o644); err != nil {
+		// A symlink entry: create a real symlink whose target is the blob content.
+		if e.Kind == object.KindSymlink {
+			_ = os.Remove(full)
+			if err := os.Symlink(string(data.Blob), full); err != nil {
+				return err
+			}
+			continue
+		}
+		perm := os.FileMode(0o644)
+		if e.Mode == object.ModeExec {
+			perm = 0o755
+		}
+		if err := os.WriteFile(full, data.Blob, perm); err != nil {
 			return err
+		}
+		// WriteFile applies perm only on create; a pre-existing file keeps its
+		// mode, so enforce the executable bit explicitly.
+		if e.Mode == object.ModeExec {
+			if err := os.Chmod(full, perm); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

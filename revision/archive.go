@@ -13,8 +13,9 @@ import (
 
 // WriteTreeTarGz streams a tree as a gzipped tar archive to out. The archive is
 // rooted at the tree itself (no wrapper directory): each entry appears at its
-// repo-relative path. Directory entries are written with mode 0755 and files
-// with 0644 (the object model does not record modes); a conflict object is
+// repo-relative path. Directory entries are written with mode 0755; files use
+// 0755 when their entry carries the executable bit, else 0644; a symlink is
+// written as a tar symlink; a conflict object is
 // rendered as conflict-marker text, exactly as Materialize does.
 //
 // It streams: at most one blob is held in memory at a time and no temporary
@@ -97,10 +98,26 @@ func (w *Workspace) writeTreeTar(tw *tar.Writer, prefix string, t *object.Tree) 
 		if err != nil {
 			return err
 		}
+		if e.Kind == object.KindSymlink {
+			if err := tw.WriteHeader(&tar.Header{
+				Typeflag: tar.TypeSymlink,
+				Name:     name,
+				Linkname: string(data),
+				Mode:     0o777,
+				ModTime:  time.Unix(0, 0),
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		perm := int64(0o644)
+		if e.Mode == object.ModeExec {
+			perm = 0o755
+		}
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeReg,
 			Name:     name,
-			Mode:     0o644,
+			Mode:     perm,
 			Size:     int64(len(data)),
 			ModTime:  time.Unix(0, 0),
 		}); err != nil {

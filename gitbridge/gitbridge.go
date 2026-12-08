@@ -559,7 +559,22 @@ func copyGitTree(t *gitobject.Tree, dir, prefix string) error {
 			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(full, []byte(data), 0o644); err != nil {
+			if e.Mode == 0120000 { // symlink: recreate a real symlink so BuildTreeFromFS captures it
+				_ = os.Remove(full)
+				if err := os.Symlink(data, full); err != nil {
+					return err
+				}
+				continue
+			}
+			perm := os.FileMode(0o644)
+			if e.Mode == 0100755 { // executable regular file
+				perm = 0o755
+			}
+			if err := os.WriteFile(full, []byte(data), perm); err != nil {
+				return err
+			}
+			// WriteFile applies perm only on create; enforce it for a fresh file too.
+			if err := os.Chmod(full, perm); err != nil {
 				return err
 			}
 		}

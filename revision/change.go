@@ -92,6 +92,20 @@ func (w *Workspace) buildTreeFromFSFiltered(root string, m *ignore.Matcher) (obj
 				tree.Entries[name] = object.Entry{Name: name, Kind: object.KindTree, ID: sub}
 				continue
 			}
+			// A symlink is stored as a BLOB whose content is the link target, with a
+			// tree entry Kind=KindSymlink (git's 120000 mode equivalent).
+			if de.Type()&os.ModeSymlink != 0 {
+				target, lerr := os.Readlink(full)
+				if lerr != nil {
+					return object.ID{}, lerr
+				}
+				blob := &object.Object{Kind: object.KindBlob, Blob: []byte(target)}
+				if err := w.store.WriteObject(blob); err != nil {
+					return object.ID{}, err
+				}
+				tree.Entries[name] = object.Entry{Name: name, Kind: object.KindSymlink, ID: blob.ID()}
+				continue
+			}
 			data, err := os.ReadFile(full)
 			if err != nil {
 				return object.ID{}, err
@@ -100,7 +114,11 @@ func (w *Workspace) buildTreeFromFSFiltered(root string, m *ignore.Matcher) (obj
 			if err := w.store.WriteObject(blob); err != nil {
 				return object.ID{}, err
 			}
-			tree.Entries[name] = object.Entry{Name: name, Kind: object.KindBlob, ID: blob.ID()}
+			mode := object.ModeRegular
+			if info, ierr := de.Info(); ierr == nil && info.Mode()&0o111 != 0 {
+				mode = object.ModeExec
+			}
+			tree.Entries[name] = object.Entry{Name: name, Kind: object.KindBlob, ID: blob.ID(), Mode: mode}
 		}
 		treeID, err := w.writeTree(tree)
 		if err != nil {

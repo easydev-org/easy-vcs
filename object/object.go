@@ -49,6 +49,10 @@ const (
 	KindBlob Kind = iota
 	KindTree
 	KindConflict
+	// KindSymlink is a symbolic link. Its object content (the blob it points to) is
+	// the LINK TARGET path (the bytes), so an existing blob of that string is
+	// reused and dedup applies. The tree entry names the link.
+	KindSymlink
 )
 
 func (k Kind) String() string {
@@ -59,6 +63,8 @@ func (k Kind) String() string {
 		return "tree"
 	case KindConflict:
 		return "conflict"
+	case KindSymlink:
+		return "symlink"
 	default:
 		return "unknown"
 	}
@@ -85,7 +91,7 @@ func HashID(o *Object, context []byte) ID {
 	// (always-nil) errors keeps the hash pipeline readable.
 	_, _ = fmt.Fprintf(h, "%d\n", o.Kind)
 	switch o.Kind {
-	case KindBlob:
+	case KindBlob, KindSymlink:
 		_, _ = fmt.Fprintf(h, "%d\n", len(o.Blob))
 		_, _ = h.Write(o.Blob)
 	case KindTree:
@@ -111,7 +117,24 @@ type Entry struct {
 	Name string
 	ID   ID
 	Kind Kind
+	// Mode carries the executable bit for a regular file (ModeExec) and is zero
+	// otherwise. It is encoded into the tree ONLY when the tree has at least one
+	// non-default mode (see EncodeTreeBytes): a tree with all-default modes encodes
+	// byte-for-byte as before, so existing object ids are preserved.
+	Mode FileMode
 }
+
+// FileMode records the one attribute the object model tracks beyond content: the
+// executable bit. Directories, symlinks and conflicts carry no mode (their Kind
+// already distinguishes them).
+type FileMode uint8
+
+const (
+	// ModeRegular is a plain non-executable file (the default; not encoded).
+	ModeRegular FileMode = 0
+	// ModeExec is a regular file with the executable bit set.
+	ModeExec FileMode = 1
+)
 
 // NewTree returns an empty tree.
 func NewTree() *Tree { return &Tree{Entries: map[string]Entry{}} }
@@ -135,9 +158,25 @@ func (t *Tree) SortedEntries() []Entry {
 
 func (t *Tree) encoded(h interface{ Write([]byte) (int, error) }) {
 	_, _ = fmt.Fprintf(h, "%d\n", len(t.Entries))
+	modeful := t.hasModes()
 	for _, e := range t.SortedEntries() {
-		_, _ = fmt.Fprintf(h, "%s\n%d\n%s\n", e.Name, e.Kind, hex.EncodeToString(e.ID[:]))
+		if modeful {
+			_, _ = fmt.Fprintf(h, "%s\n%d\n%d\n%s\n", e.Name, e.Kind, e.Mode, hex.EncodeToString(e.ID[:]))
+		} else {
+			_, _ = fmt.Fprintf(h, "%s\n%d\n%s\n", e.Name, e.Kind, hex.EncodeToString(e.ID[:]))
+		}
 	}
+}
+
+// hasModes reports whether any entry carries a non-default file mode. If not, the
+// tree is encoded in the LEGACY (v1) form so its id is unchanged.
+func (t *Tree) hasModes() bool {
+	for _, e := range t.Entries {
+		if e.Mode != ModeRegular {
+			return true
+		}
+	}
+	return false
 }
 
 // BlobID computes the content id of raw bytes.
@@ -150,7 +189,7 @@ func BlobID(data []byte) ID {
 // encoding; blob content is raw bytes.
 func EncodeObject(o *Object) ([]byte, error) {
 	switch o.Kind {
-	case KindBlob:
+	case KindBlob, KindSymlink:
 		return o.Blob, nil
 	case KindTree:
 		return EncodeTreeBytes(o.Tree), nil
@@ -180,6 +219,9 @@ func DecodeObject(id ID, payload []byte) (*Object, error) {
 	if IsConflictPayload(payload) {
 		return &Object{Kind: KindConflict, Conflict: decodeConflictBytes(payload)}, nil
 	}
+	if strings.HasPrefix(p, treeMagicV2) {
+		return &Object{Kind: KindTree, Tree: decodeTree(payload[len(treeMagicV2):], true)}, nil
+	}
 	if strings.HasPrefix(p, treeMagic) {
 		return &Object{Kind: KindTree, Tree: DecodeTreeBytes(payload[len(treeMagic):])}, nil
 	}
@@ -187,48 +229,79 @@ func DecodeObject(id ID, payload []byte) (*Object, error) {
 }
 
 const treeMagic = "easyvcs-tree-v1"
+const treeMagicV2 = "easyvcs-tree-v2"
 
 // EncodeTreeBytes binary-encodes a tree (compact: varint count + per-entry
 // name/kind/id). It replaces the old line-text form which bloat for trees with
 // many files. The encoded payload is prefixed with the treeMagic marker so a
 // blob can be distinguished from a tree without ambiguity.
+//
+// A tree where EVERY entry has the default mode encodes with the v1 magic and the
+// exact legacy layout, so its id is byte-identical to before this feature. Only a
+// tree that carries a non-default file mode (the executable bit) uses the v2
+// magic and the extra per-entry mode byte.
 func EncodeTreeBytes(t *Tree) []byte {
 	entries := t.SortedEntries()
-	size := 4 + len(treeMagic)
+	modeful := t.hasModes()
+	magic := treeMagic
+	if modeful {
+		magic = treeMagicV2
+	}
+	size := 4 + len(magic)
 	for _, e := range entries {
 		size += len(e.Name) + 1 + 32
+		if modeful {
+			size++
+		}
 	}
 	buf := make([]byte, 0, size)
-	buf = append(buf, treeMagic...)
+	buf = append(buf, magic...)
 	buf = appendUvarint(buf, uint64(len(entries)))
 	for _, e := range entries {
 		buf = appendUvarint(buf, uint64(len(e.Name)))
 		buf = append(buf, e.Name...)
 		buf = append(buf, byte(e.Kind))
+		if modeful {
+			buf = append(buf, byte(e.Mode))
+		}
 		buf = append(buf, e.ID[:]...)
 	}
 	return buf
 }
 
 // DecodeTreeBytes decodes a binary tree. It expects the payload WITHOUT the
-// treeMagic prefix (callers strip it after detection).
+// treeMagic prefix (callers strip it after detection). It accepts BOTH the v1
+// (no mode) and v2 (mode byte per entry) layouts.
 func DecodeTreeBytes(payload []byte) *Tree {
+	return decodeTree(payload, false)
+}
+
+func decodeTree(payload []byte, withMode bool) *Tree {
 	t := NewTree()
 	n, off := readUvarint(payload)
 	for i := 0; i < int(n); i++ {
 		ln, adv := readUvarint(payload[off:])
 		off += adv
-		if off+int(ln)+1+32 > len(payload) {
+		need := int(ln) + 1 + 32
+		if withMode {
+			need++
+		}
+		if off+need > len(payload) {
 			return t
 		}
 		name := string(payload[off : off+int(ln)])
 		off += int(ln)
 		kind := Kind(payload[off])
 		off++
+		var mode FileMode
+		if withMode {
+			mode = FileMode(payload[off])
+			off++
+		}
 		var id ID
 		copy(id[:], payload[off:off+32])
 		off += 32
-		t.Entries[name] = Entry{Name: name, Kind: kind, ID: id}
+		t.Entries[name] = Entry{Name: name, Kind: kind, ID: id, Mode: mode}
 	}
 	return t
 }

@@ -37,8 +37,9 @@ and tags (immutable).
 - `Snapshots` are content-addressed graph nodes (`sha` derived from parents +
   tree + description + author). Rebasing changes the `sha` but never the
   `change_id`.
-- `Tree` / `blob` / `conflict` (first-class conflict objects) make up the object
-  model, with 3-way tree merges.
+- `Tree` / `blob` / `conflict` (first-class conflict objects) / `symlink` make up the object
+  model, with 3-way tree merges. A tree entry records the executable bit (mode);
+  accepts symlinks and executable files, and preserves both through git import/export
 - Storage is a single central SQL database (default `~/.easy-vcs/easy-vcs.db`).
   `store.OpenDriver` selects the dialect: SQLite (default, pure Go), Postgres,
   or MySQL/MariaDB, all over one GORM-backed `RepoStore` interface. Small object

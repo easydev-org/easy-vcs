@@ -17,6 +17,11 @@ type FileChangeSpec struct {
 	Content []byte
 	// Delete removes the path if true. Content is ignored.
 	Delete bool
+	// Mode sets the executable bit (object.ModeExec) for a regular file. Ignored
+	// when Symlink is set.
+	Mode object.FileMode
+	// Symlink, when true, makes the entry a symbolic link whose target is Content.
+	Symlink bool
 }
 
 // CommitFromChanges atomically creates a revision from a set of file changes
@@ -81,7 +86,11 @@ func (w *Workspace) CommitFromChanges(parentHash object.ID, changes []FileChange
 		}
 		blob := &object.Object{Kind: object.KindBlob, Blob: c.Content}
 		blobs = append(blobs, blob)
-		tid, err := w.resolvePath(newTree, c.Path, blob.ID(), false)
+		ek := object.Kind(255) // follow the object (blob) by default
+		if c.Symlink {
+			ek = object.KindSymlink
+		}
+		tid, err := w.resolvePathEntry(newTree, c.Path, blob.ID(), ek, c.Mode, false)
 		if err != nil {
 			return nil, nil, err
 		}
