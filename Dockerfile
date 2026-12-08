@@ -19,22 +19,32 @@
 ARG REGISTRY=
 ARG ALPINE=3.24
 
-# ---- build ----
+# ---- build the web UI in a dedicated node stage ----
+# A separate node image, not node-from-apk in the Go image: `npm ci` on the old
+# node/npm that golang:alpine ships dies with "npm error Exit handler never called"
+# (an npm/old-node bug under low memory). node:22-alpine has a current npm and is
+# the supported place to build a Vite app. vite writes to ../server/ui/dist.
+FROM ${REGISTRY}node:22-alpine AS ui
+WORKDIR /ui
+COPY webui/package.json webui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY webui/ ./
+RUN npm run build
+
+# ---- build the server ----
 FROM ${REGISTRY}golang:1.26-alpine AS build
-# Optional outbound proxy for module/UI downloads; empty by default.
+# Optional outbound proxy for module downloads; empty by default.
 ARG HTTP_PROXY=""
 ARG HTTPS_PROXY=""
 ENV GOPROXY=https://proxy.golang.org \
     GOWORK=off \
     CGO_ENABLED=0
-RUN apk add --no-cache ca-certificates git nodejs npm
+RUN apk add --no-cache ca-certificates git
 WORKDIR /src
 COPY . .
-# Build the web UI FIRST (it is NOT committed): vite writes ../server/ui/dist,
-# which the server embeds via //go:embed. Then build ./cmd/server from the root
-# module (the CLI module under ./cli is NOT needed here).
-RUN cd webui && npm ci --no-audit --no-fund && npm run build && cd .. \
-    && go build -mod=mod -trimpath -ldflags="-s -w" -o /out/easy-vcs-server ./cmd/server
+# Drop in the UI dist built above; the server embeds it via //go:embed all:ui/dist.
+COPY --from=ui /server/ui/dist ./server/ui/dist
+RUN go build -mod=mod -trimpath -ldflags="-s -w" -o /out/easy-vcs-server ./cmd/server
 
 # ---- runtime ----
 FROM ${REGISTRY}alpine:${ALPINE}
