@@ -181,13 +181,20 @@ def tasks() -> list[Task]:
     # Only meaningful on a real push to main (or a manual dispatch); it is skipped
     # on pull requests (no push rights / not wanted).
     image_ref = "ghcr.io/easydev-org/easy-vcs"
+    # The token lives in THIS (orchestrate's) Python process env, NOT the child's. Put
+    # it in the Job's env so orchd forwards it to the child agent - that is how a job
+    # gets a usable GITHUB_TOKEN (same pattern easy-vm uses). Without it the push
+    # silently no-ops, which is exactly the false-green this fixes.
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    actor = os.environ.get("GITHUB_ACTOR", "github-actions")
     image = Task(
         name="image",
         os="ubuntu-latest",
         upload=ws,
         jobs=(
             Job(name="docker-build-push", kind="shell", timeout=2400,
-                env={"IMAGE_REF": image_ref},
+                env={"IMAGE_REF": image_ref, "GITHUB_TOKEN": tok, "GH_TOKEN": tok,
+                     "GH_ACTOR": actor},
                 shell=(
                     "set -euo pipefail\n"
                     "sha=$(git rev-parse --short HEAD 2>/dev/null || echo manual)\n"
@@ -204,7 +211,7 @@ def tasks() -> list[Task]:
                     "  echo '::error::no GITHUB_TOKEN in the job env; cannot push the image'\n"
                     "  exit 1\n"
                     "fi\n"
-                    "echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u \"${GH_ACTOR:-${GITHUB_ACTOR:-x}}\" --password-stdin\n"
+                    "echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u \"${GH_ACTOR:-x}\" --password-stdin\n"
                     "docker push \"$tag\"\n"
                     "docker push \"$IMAGE_REF:latest\"\n"
                     "echo \"pushed $tag and $IMAGE_REF:latest\"\n"
