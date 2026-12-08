@@ -385,34 +385,6 @@ func (s *Server) UploadPack(w http.ResponseWriter, r *http.Request) {
 	_ = resp.Encode(w)
 }
 
-// ReceiveInfoRefs serves `GET .../info/refs?service=git-receive-pack`: advertises
-// the CURRENT refs so a `git push` can negotiate. The push itself is applied by
-// gitbridge.ImportPack from the server layer (not by go-git's server store, which
-// would write into a throwaway in-memory store, not into easy-vcs).
-func (s *Server) ReceiveInfoRefs(w http.ResponseWriter, r *http.Request) {
-	sess, err := s.transport().NewReceivePackSession(&transport.Endpoint{}, nil)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	ar, err := sess.AdvertisedReferences()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-git-receive-pack-advertisement")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	enc := pktline.NewEncoder(w)
-	if err := enc.EncodeString("# service=git-receive-pack\n"); err != nil {
-		return
-	}
-	if err := enc.Flush(); err != nil {
-		return
-	}
-	_ = ar.Encode(w)
-}
-
 // RepoPath parses a git-style path ("/ns/name.git" or "/ns/name") into (ns,
 // name). It returns ok=false when the path does not have exactly two segments.
 func RepoPath(path string) (ns, name string, ok bool) {
