@@ -22,9 +22,13 @@ dependency-light Go module.
 
 ## CI
 
-The whole pipeline is Python, not YAML. `ci.py` defines `vet` / `test` / `build` / `webui` as
-gharunner Tasks; `.github/workflows/ci.yml` just calls gha-runner's `orchestrate.yml`. Dispatch a
-subset with `targets` (`all`, `quick`, or a task name).
+The whole pipeline is Python, not YAML. `ci.py` defines the gates as gharunner Tasks —
+`vet` / `test` / `build` / `webui` / `pg` (the suite against a docker Postgres) / `lfs`
+(blob-store e2e against a docker Garage) / `image` (build + push the container image).
+`.github/workflows/ci.yml` just calls gha-runner's `orchestrate.yml`. Dispatch a subset with
+`targets`: `all` (everything but `image`), `image` (build + image), `quick` (`vet` + `build`),
+`db`, `blob`, or a single task name. On a push to `main` the workflow runs `all,image`; PRs run
+`all` only (no push).
 
 ## Concept
 
@@ -197,19 +201,24 @@ CGO_ENABLED=0 go build -o easy-vcs-server ./cmd/server
 ## Build & deploy the server image
 
 `Dockerfile` builds `easy-vcs-server` (a single Go module, `CGO_ENABLED=0`, SQLite
-by default). `build-image.sh` builds it against the cluster buildkitd and pushes
-it to the deployment registry — no local Docker daemon needed:
+by default; the web UI is built in a `node:22-slim` stage and embedded). **The image
+is built and pushed by CI**, not by a standalone script: `ci.py`'s `image` task runs
+`docker build` on a plain GitHub runner and pushes to GHCR with the workflow's
+`GITHUB_TOKEN` — no cluster buildkitd, no skopeo, no local Docker daemon.
 
 ```
-REGISTRY=artifact.worker.svc.cluster.local NAMESPACE=easy-vcs NAME=easyvcs TAG=v1 \
-  ./build-image.sh
-# -> artifact.worker.svc.cluster.local/easy-vcs/easyvcs:v1
+# on push to main, or manually: Actions -> ci -> Run workflow -> targets=image
+docker build -t ghcr.io/easydev-org/easy-vcs:$(git rev-parse --short HEAD) .   # what CI runs
+# -> ghcr.io/easydev-org/easy-vcs:<sha> and :latest
 ```
 
-Deployment lives in the org's deployment repo, **`easy-vcs/deploy`** (the
-`easyvcs-platform` Helm chart): it deploys `easy-vcs-server` together with
-`artifact`, `easyops`, `agent-gateway` and `agent-webui`. Point `agent-gateway`
-at this Service via
+The `image` preset is `build` + `image`; the PR gate (`all`) does not push.
+Base images default to Docker Hub (`golang:1.26-alpine`, `node:22-slim`,
+`alpine:3.24`); pass `--build-arg REGISTRY=<mirror>/` to use a mirror.
+
+Deployment lives in the org's deployment repo (Helm chart): it deploys
+`ghcr.io/easydev-org/easy-vcs` together with the registry and orchestrator. Point
+clients at this Service via
 `EASY_VCS_URL=http://easy-vcs-server.<namespace>.svc.cluster.local:80`.
 
 ## Propose without a branch (`POST /snapshot`)
