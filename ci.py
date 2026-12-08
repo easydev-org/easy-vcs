@@ -180,7 +180,7 @@ def tasks() -> list[Task]:
     # No build VM, no cluster registry: the plain Dockerfile, public base images.
     # Only meaningful on a real push to main (or a manual dispatch); it is skipped
     # on pull requests (no push rights / not wanted).
-    image_ref = "ghcr.io/easydev-org/easy-vcs"
+    image_ref = "ghcr.io/easydev-org/easy-vcs-server"
     # The token lives in THIS (orchestrate's) Python process env, NOT the child's. Put
     # it in the Job's env so orchd forwards it to the child agent - that is how a job
     # gets a usable GITHUB_TOKEN (same pattern easy-vm uses). Without it the push
