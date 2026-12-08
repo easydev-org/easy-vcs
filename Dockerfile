@@ -20,14 +20,17 @@ ARG REGISTRY=
 ARG ALPINE=3.24
 
 # ---- build the web UI in a dedicated node stage ----
-# A separate node image, not node-from-apk in the Go image: `npm ci` on the old
-# node/npm that golang:alpine ships dies with "npm error Exit handler never called"
-# (an npm/old-node bug under low memory). node:22-alpine has a current npm and is
-# the supported place to build a Vite app. vite writes to ../server/ui/dist.
-FROM ${REGISTRY}node:22-alpine AS ui
+# node:22-SLIM (Debian/glibc), not alpine: `npm ci` dies with 'npm error Exit
+# handler never called!' on musl (reproduced on both golang:alpine's old npm AND
+# node:22-alpine's npm). npm is reliable on glibc. vite writes to ../server/ui/dist.
+FROM ${REGISTRY}node:22-slim AS ui
 WORKDIR /ui
 COPY webui/package.json webui/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# `npm ci || npm install`: npm ci is exact-lockfile but has a known flaky
+# 'Exit handler never called!' on some container/npm combos; install is the
+# fallback. NODE_OPTIONS gives V8 more heap for the build.
+ENV NODE_OPTIONS=--max-old-space-size=2048
+RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 COPY webui/ ./
 RUN npm run build
 
