@@ -12,12 +12,14 @@ What it checks (the same gates the old `ci.yml` ran, now as Tasks):
     build  go build ./...          (workspace root; CGO_ENABLED=0)
     webui  npm ci && npm run build (the embedded Svelte UI, when webui/ changed)
     pg     go test ./... against a docker-run Postgres (the whole suite on BOTH backends)
+    lfs    docker-run Garage (any S3-compatible), then the LFS/blob-store e2e against it
 
 Presets (dispatch by name via the workflow's `targets`):
 
-    all        vet + test + build + webui + pg   (the default nightly / full check)
-    quick      vet + build                        (no tests: the push-race check)
-    db         test + pg                          (the backend-matrix check)
+    all        vet + test + build + webui + pg + lfs   (the default nightly / full check)
+    quick      vet + build                              (no tests: the push-race check)
+    db         test + pg                                (the backend-matrix check)
+    blob       test + lfs                               (the blob-store/LFS check)
     <task>     a single Task, e.g. `test`
 
 The Go workspace has two modules (root engine + ./cli); `go vet|test|build ./...` at the workspace root
@@ -138,16 +140,55 @@ def tasks() -> list[Task]:
         ),
     )
 
-    return [vet, test, build, webui, pg]
+    # LFS / S3 blob store: docker-run GARAGE (any S3-compatible service stands in
+    # here), create a bucket + key, then run the LFS e2e. This proves the blob
+    # store works against a real S3 endpoint, not a mock: batch negotiate, PUT,
+    # GET, and a large-blob offload round-trip all go through Garage.
+    lfs = Task(
+        name="lfs",
+        os="ubuntu-latest",
+        upload=ws,
+        jobs=(
+            Job(name="lfs-garage", kind="shell", timeout=1800,
+                shell=(
+                    "set -euo pipefail\n"
+                    "export CGO_ENABLED=0\n"
+                    "name=garage-e2e-$$\n"
+                    "docker run -d --name \"$name\" -p 3900:3900 -p 3903:3903 "
+                    "dxflrs/garage:v1.0.1 >/dev/null\n"
+                    "cleanup() { docker rm -f \"$name\" >/dev/null 2>&1 || true; }\n"
+                    "trap cleanup EXIT\n"
+                    "# Garage's default image has no layout/bucket; set them up via its CLI.\n"
+                    "g() { docker exec \"$name\" /garage \"$@\"; }\n"
+                    "for i in $(seq 1 60); do g status >/dev/null 2>&1 && break; sleep 1; done\n"
+                    "node=$(g status | awk '/^[0-9a-f]{16} /{print $1; exit}')\n"
+                    "g layout assign -z dc1 -c 1G \"$node\" >/dev/null\n"
+                    "g layout apply --version 1 >/dev/null\n"
+                    "g bucket create easyvcs >/dev/null\n"
+                    "g key create easyvcs >/tmp/gkey || true\n"
+                    "g bucket allow --read --write --owner easyvcs --key easyvcs >/dev/null\n"
+                    "AK=$(g key info easyvcs | awk -F': ' '/Key ID/{print $2}' | head -1)\n"
+                    "SK=$(g key info --show-secret easyvcs | awk -F': ' '/Secret key/{print $2}' | head -1)\n"
+                    "export EASY_VCS_BLOB_BACKEND=s3 EASY_VCS_S3_ENDPOINT=http://127.0.0.1:3900 "
+                    "EASY_VCS_S3_BUCKET=easyvcs EASY_VCS_S3_REGION=garage "
+                    "EASY_VCS_S3_ACCESS_KEY=\"$AK\" EASY_VCS_S3_SECRET_KEY=\"$SK\" "
+                    "EASY_VCS_S3_PATH_STYLE=1 EASY_VCS_TEST_S3_ENDPOINT=http://127.0.0.1:3900\n"
+                    "go test ./e2e/ -run TestLFSGarageE2E -count=1 -v\n"
+                )),
+        ),
+    )
+
+    return [vet, test, build, webui, pg, lfs]
 
 
 def build_plan() -> Plan:
     plan = Plan()
     for t in tasks():
         plan.add(t)
-    plan.preset("all", ["vet", "test", "build", "webui", "pg"])
+    plan.preset("all", ["vet", "test", "build", "webui", "pg", "lfs"])
     plan.preset("quick", ["vet", "build"])
     plan.preset("db", ["test", "pg"])
+    plan.preset("blob", ["test", "lfs"])
     return plan
 
 

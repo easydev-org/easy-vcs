@@ -380,6 +380,7 @@ func (s *Server) router() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/namespaces/{ns}/push", s.requireRepoAccess(true, s.handlePush))
 	s.mountRR(mux)
 	s.mountHosting(mux)
+	s.mountLFS(mux)
 	s.mountUI(mux)
 	return mux
 }

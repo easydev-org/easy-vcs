@@ -134,6 +134,10 @@ func (s *CentralStore) DriverKind() string { return s.d.kind }
 // advisory locks for cross-replica coordination. The caller must not Close it.
 func (s *CentralStore) SQLDB() *sql.DB { return s.d.db }
 
+// BlobStore returns the configured external blob store (nil = everything inline).
+// The LFS endpoints use it directly to stream objects without touching the DB.
+func (s *CentralStore) BlobStore() BlobPutter { return s.blobStore }
+
 // Open opens the central store at the given SQLite file path.
 func Open(path string) (*CentralStore, error) {
 	return OpenDriver(DriverConfig{Kind: KindSQLite, DSN: path})

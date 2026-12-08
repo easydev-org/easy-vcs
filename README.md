@@ -41,8 +41,35 @@ and tags (immutable).
   model, with 3-way tree merges.
 - Storage is a single central SQL database (default `~/.easy-vcs/easy-vcs.db`).
   `store.OpenDriver` selects the dialect: SQLite (default, pure Go), Postgres,
-  or MySQL/MariaDB, all over one GORM-backed `RepoStore` interface. Object
-  content (tree/blob/conflict) lives in the DB too (no `.git` object store).
+  or MySQL/MariaDB, all over one GORM-backed `RepoStore` interface. Small object
+  content (tree/blob/conflict) lives in the DB; **large blobs and Git LFS objects
+  can be offloaded to any S3-compatible store** (see "Blob store / Git LFS").
+
+## Blob store / Git LFS
+
+By default every object is inline in SQL. Configure an external blob store to
+keep large blobs — and to serve **stock `git lfs` clients** — out of the database.
+The backend talks the plain S3 API, so **any S3-compatible service works**
+(AWS S3, Garage, MinIO, Ceph RGW, ...), or use the local file CAS:
+
+```sh
+# any S3-compatible endpoint (Garage example)
+EASY_VCS_BLOB_BACKEND=s3 \
+EASY_VCS_S3_ENDPOINT=http://garage:3900 \
+EASY_VCS_S3_BUCKET=easy-vcs EASY_VCS_S3_REGION=garage \
+EASY_VCS_S3_ACCESS_KEY=... EASY_VCS_S3_SECRET_KEY=... \
+EASY_VCS_S3_PATH_STYLE=1 \
+EASY_VCS_BLOB_THRESHOLD=1048576 \        # offload blobs > 1 MiB (bytes; 0 = all inline)
+  easy-vcs-server -addr :8996
+```
+
+- `EASY_VCS_BLOB_BACKEND=file` (with `EASY_VCS_BLOB_DIR`) uses the local CAS.
+- Unset `EASY_VCS_BLOB_BACKEND` keeps everything inline (the historical behaviour).
+- LFS endpoints: `POST /api/v1/namespaces/{ns}/info/lfs/objects/batch` plus
+  `GET|PUT /api/v1/namespaces/{ns}/lfs/objects/{oid}` (oid = sha256). When no blob
+  store is configured they answer `501`, so a plain deployment does not advertise LFS.
+- The store offloads a blob above the threshold under its **sha256** — the same id
+  Git LFS uses — so an LFS object and an offloaded blob share one storage key when equal.
 
 ## Horizontal scaling (HA) on Postgres
 

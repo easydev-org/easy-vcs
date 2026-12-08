@@ -1,12 +1,53 @@
 package store
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 
 	"github.com/easydev-org/easy-vcs/object"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// lfsPointerPrefix marks an objects row whose real bytes live in the external
+// blob store. The row keeps the object's normal (blake3) id + Kind, but Content
+// is this prefix followed by the SHA-256 digest the blob was stored under. This
+// avoids a schema migration and keeps blobs <= threshold inline, unchanged.
+const lfsPointerPrefix = "\x00easy-vcs-lfs\x00"
+
+func isLfsPointer(content []byte) (string, bool) {
+	if bytes.HasPrefix(content, []byte(lfsPointerPrefix)) {
+		return string(content[len(lfsPointerPrefix):]), true
+	}
+	return "", false
+}
+
+func lfsPointer(digest string) []byte {
+	return append([]byte(lfsPointerPrefix), []byte(digest)...)
+}
+
+// offloadIfLarge, when a blob store + threshold are configured and o is a BLOB
+// whose encoded size exceeds the threshold, writes the bytes to the blob store
+// (under their sha256) and returns the pointer payload to persist instead.
+// Returns (payload, true) when offloaded; (nil, false) to store inline.
+func (r *Repo) offloadIfLarge(o *object.Object, payload []byte) ([]byte, bool, error) {
+	if r.cs.blobStore == nil || r.cs.blobThreshold <= 0 {
+		return nil, false, nil
+	}
+	if o.Kind != object.KindBlob || int64(len(payload)) <= r.cs.blobThreshold {
+		return nil, false, nil
+	}
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	if _, _, err := r.cs.blobStore.Put(context.Background(), digest, bytes.NewReader(payload)); err != nil {
+		return nil, false, err
+	}
+	return lfsPointer(digest), true, nil
+}
 
 // WriteObject stores a global content-addressed object. Objects are immutable,
 // so an existing object is never overwritten.
@@ -16,13 +57,19 @@ func (r *Repo) WriteObject(o *object.Object) error {
 	if err != nil {
 		return err
 	}
+	if ptr, offloaded, oerr := r.offloadIfLarge(o, payload); oerr == nil && offloaded {
+		payload = ptr
+	}
 	row := &objectRow{ID: id.String(), Kind: int(o.Kind), Content: payload}
 	// ON CONFLICT DO NOTHING
 	if err := r.cs.d.gdb.Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error; err != nil {
 		return err
 	}
-	// A just-written object is hot: seed the cache.
-	r.cs.objCache.put(id, o)
+	// A just-written object is hot: seed the cache ONLY when stored inline (an
+	// offloaded object's in-memory form is the pointer, not the bytes).
+	if _, isPtr := isLfsPointer(payload); !isPtr {
+		r.cs.objCache.put(id, o)
+	}
 	return nil
 }
 
@@ -40,6 +87,9 @@ func (r *Repo) WriteObjectsBatch(objs []*object.Object) error {
 			if err != nil {
 				return err
 			}
+			if ptr, offloaded, oerr := r.offloadIfLarge(o, payload); oerr == nil && offloaded {
+				payload = ptr
+			}
 			row := &objectRow{ID: id.String(), Kind: int(o.Kind), Content: payload}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error; err != nil {
 				return err
@@ -49,7 +99,9 @@ func (r *Repo) WriteObjectsBatch(objs []*object.Object) error {
 	})
 }
 
-// ReadObject reads a global content-addressed object.
+// ReadObject reads a global content-addressed object. When the row is an LFS
+// pointer (the bytes were offloaded to the blob store), it fetches them back and
+// returns the full object, so callers are unaware where the bytes live.
 func (r *Repo) ReadObject(id object.ID) (*object.Object, error) {
 	if o, ok := r.cs.objCache.get(id); ok {
 		return o, nil
@@ -62,10 +114,28 @@ func (r *Repo) ReadObject(id object.ID) (*object.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	o, err := object.DecodeObject(id, row.Content)
+	payload := row.Content
+	if digest, isPtr := isLfsPointer(payload); isPtr {
+		if r.cs.blobStore == nil {
+			return nil, errors.New("store: object is in the blob store but none is configured")
+		}
+		rc, oerr := r.cs.blobStore.Open(context.Background(), digest)
+		if oerr != nil {
+			return nil, oerr
+		}
+		b, rerr := io.ReadAll(rc)
+		_ = rc.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		payload = b
+	}
+	o, err := object.DecodeObject(id, payload)
 	if err != nil {
 		return nil, err
 	}
+	// Cache inline-loaded and offloaded objects alike: once in memory the object
+	// is complete and immutable.
 	r.cs.objCache.put(id, o)
 	return o, nil
 }

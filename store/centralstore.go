@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -44,6 +45,31 @@ type CentralStore struct {
 	// idxQueue defers the path-index write off the commit path. nil = synchronous
 	// (the safe default; the server/CLI opt in via WithAsyncIndex).
 	idxQueue *indexQueue
+	// blobStore, when non-nil, holds LARGE blobs OUTSIDE the database (any
+	// S3-compatible service or the local file CAS). Blobs above blobThreshold are
+	// written there and the objects row keeps a small pointer; smaller objects stay
+	// inline. nil = everything inline (the historical behaviour).
+	blobStore     BlobPutter
+	blobThreshold int64
+}
+
+// BlobPutter is the slice of blobstore.Store the store layer needs to offload
+// large blobs. Declared here (not imported) so the store package stays free of
+// the cloud SDK; the concrete blobstore satisfies it.
+type BlobPutter interface {
+	Put(ctx context.Context, digest string, r io.Reader) (string, bool, error)
+	Open(ctx context.Context, digest string) (io.ReadCloser, error)
+	Stat(ctx context.Context, digest string) (int64, error)
+	Delete(ctx context.Context, digest string) error
+}
+
+// WithBlobStore installs an external blob store and the size threshold above
+// which a BLOB is offloaded to it. threshold<=0 keeps everything inline. Returns
+// the store for chaining. Call before serving.
+func (s *CentralStore) WithBlobStore(bs BlobPutter, threshold int64) *CentralStore {
+	s.blobStore = bs
+	s.blobThreshold = threshold
+	return s
 }
 
 // WithAsyncIndex moves the path-index write (revision_path_dirs) off the commit

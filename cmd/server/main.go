@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/easydev-org/easy-vcs/blobstore"
 	"github.com/easydev-org/easy-vcs/server"
 	"github.com/easydev-org/easy-vcs/store"
 )
@@ -59,6 +60,19 @@ func main() {
 	}
 
 	cs.WithAsyncIndex()
+	// OPTIONAL: offload large blobs (and Git LFS objects) to an external blob
+	// store — the local file CAS, or ANY S3-compatible service (Garage, MinIO,
+	// Ceph RGW, AWS S3). Off when EASY_VCS_BLOB_BACKEND is unset (all inline).
+	bs, err := blobstore.Open(context.Background(), blobstore.FromEnv())
+	if err != nil {
+		log.Fatalf("blob store: %v", err)
+	}
+	if bs != nil {
+		threshold := blobstore.ThresholdFromEnv()
+		cs.WithBlobStore(bs, threshold)
+		log.Printf("blob store: %s backend, offload threshold %d bytes",
+			envOr("EASY_VCS_BLOB_BACKEND", "file"), threshold)
+	}
 	srv := server.New(cs, nil).WithAdvertiseTTL(2 * time.Second)
 	if mb := envOr("EASY_VCS_MAX_BODY", ""); mb != "" {
 		if n, err := strconv.ParseInt(mb, 10, 64); err == nil {
