@@ -270,6 +270,12 @@ func (s *Server) requireRepoAccess(write bool, next http.HandlerFunc) http.Handl
 		if write && tk == nil {
 			// Writing always requires a credential, even on an open instance.
 			s.auditDenied(r, nil, "anonymous write")
+			// The git CLI only sends the URL-embedded credentials AFTER a 401 that
+			// carries a challenge; without WWW-Authenticate, `git push` gets a bare
+			// 401 and never retries with the token.
+			if isGitHTTPPath(r.URL.Path) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="easyvcs"`)
+			}
 			writeErr(w, http.StatusUnauthorized, fmt.Errorf("unauthorized: write requires a token"))
 			return
 		}
