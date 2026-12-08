@@ -30,7 +30,8 @@ jobs:
     with:
       path: .
       entry: ci.py
-      # On push/PR run the full gate; on a manual dispatch honor the `targets` input.
-      targets: ${{ github.event.inputs.targets || 'all' }}
+      # PR: the full gate (no image). Push to main: the gate PLUS the server image
+      # build+push to ghcr. Manual dispatch: whatever `targets` says (default all).
+      targets: ${{ github.event_name == 'push' && 'all,image' || github.event.inputs.targets || 'all' }}
       relay: ${{ github.event.inputs.relay || '' }}
     secrets: inherit

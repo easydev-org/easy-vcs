@@ -13,6 +13,7 @@ What it checks (the same gates the old `ci.yml` ran, now as Tasks):
     webui  npm ci && npm run build (the embedded Svelte UI, when webui/ changed)
     pg     go test ./... against a docker-run Postgres (the whole suite on BOTH backends)
     lfs    docker-run Garage (any S3-compatible), then the LFS/blob-store e2e against it
+    image  docker build the Dockerfile and push to ghcr (replaces the old build-image.sh)
 
 Presets (dispatch by name via the workflow's `targets`):
 
@@ -20,6 +21,7 @@ Presets (dispatch by name via the workflow's `targets`):
     quick      vet + build                              (no tests: the push-race check)
     db         test + pg                                (the backend-matrix check)
     blob       test + lfs                               (the blob-store/LFS check)
+    image      build + image                            (build & push the container image)
     <task>     a single Task, e.g. `test`
 
 The Go workspace has two modules (root engine + ./cli); `go vet|test|build ./...` at the workspace root
@@ -43,12 +45,22 @@ _INCLUDE = [
     "cmd/**/*.go", "cli/**/*.go", "server/**/*.go", "store/**/*.go",
     "object/**/*.go", "revision/**/*.go", "rr/**/*.go", "merge/**/*.go",
     "gitbridge/**/*.go", "gitserver/**/*.go", "mirror/**/*.go", "transfer/**/*.go",
-    "encoding/**/*.go", "ignore/**/*.go", "syncproto/**/*.go",
+    "encoding/**/*.go", "ignore/**/*.go", "syncproto/**/*.go", "blobstore/**/*.go",
     "cli/go.mod", "cli/go.sum",
     "webui/package.json", "webui/package-lock.json", "webui/*.js", "webui/*.ts",
     "webui/src/**", "webui/public/**", "webui/index.html",
     "webui/*.config.*", "webui/*.json", "webui/svelte.config.js", "webui/vite.config.*",
 ]
+
+# The image task needs the FULL build context (Dockerfile + every server package +
+# the UI), so it ships the whole tree minus VCS/build junk rather than the curated
+# _INCLUDE above.
+_IMAGE_EXCLUDE = ["**/.git/**", "**/node_modules/**", "webui/dist/**", "**/__pycache__/**",
+                  "**/*.db", "**/*.tar", "**/dist/**"]
+
+
+def _full_workspace() -> Workspace:
+    return Workspace.from_dir(".", include=["**/*"], exclude=_IMAGE_EXCLUDE)
 
 
 def _workspace() -> Workspace:
@@ -178,7 +190,37 @@ def tasks() -> list[Task]:
         ),
     )
 
-    return [vet, test, build, webui, pg, lfs]
+    # BUILD + PUSH THE SERVER IMAGE. This replaces the old standalone
+    # build-image.sh (cluster buildkitd + skopeo). Runs `docker build` on the
+    # runner and pushes to GHCR with the workflow's GITHUB_TOKEN (packages:write).
+    # No build VM, no cluster registry: the plain Dockerfile, public base images.
+    # Only meaningful on a real push to main (or a manual dispatch); it is skipped
+    # on pull requests (no push rights / not wanted).
+    image_ref = "ghcr.io/easydev-org/easy-vcs"
+    image = Task(
+        name="image",
+        os="ubuntu-latest",
+        upload=_full_workspace(),
+        jobs=(
+            Job(name="docker-build-push", kind="shell", timeout=2400,
+                env={"IMAGE_REF": image_ref},
+                shell=(
+                    "set -euo pipefail\n"
+                    "sha=$(git rev-parse --short HEAD 2>/dev/null || echo manual)\n"
+                    "tag=\"$IMAGE_REF:$sha\"\n"
+                    "docker build -t \"$tag\" -t \"$IMAGE_REF:latest\" .\n"
+                    "if [ -n \"${GITHUB_TOKEN:-}\" ]; then\n"
+                    "  echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u \"${GITHUB_ACTOR:-x}\" --password-stdin\n"
+                    "  docker push \"$tag\"\n"
+                    "  docker push \"$IMAGE_REF:latest\"\n"
+                    "else\n"
+                    "  echo 'no GITHUB_TOKEN; built image locally but did not push'\n"
+                    "fi\n"
+                )),
+        ),
+    )
+
+    return [vet, test, build, webui, pg, lfs, image]
 
 
 def build_plan() -> Plan:
@@ -186,6 +228,9 @@ def build_plan() -> Plan:
     for t in tasks():
         plan.add(t)
     plan.preset("all", ["vet", "test", "build", "webui", "pg", "lfs"])
+    # `image` is deliberately NOT in `all`: it BUILDS+PUSHES a container image, so
+    # it runs only on a real push/dispatch (see ci.yml's `targets`), never on a PR.
+    plan.preset("image", ["build", "image"])
     plan.preset("quick", ["vet", "build"])
     plan.preset("db", ["test", "pg"])
     plan.preset("blob", ["test", "lfs"])
