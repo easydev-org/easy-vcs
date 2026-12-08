@@ -1,0 +1,19 @@
+# binaries
+/easy-vcs
+/easyvcs
+/easylab
+*.db
+*.test
+
+# go
+go.work.sum
+/easy-vcs-server
+/cmd/server/server
+
+# webui build output (built by the Dockerfile / `npm run build`; not committed)
+/server/ui/dist/*
+!/server/ui/dist/.gitkeep
+
+# python
+__pycache__/
+*.pyc

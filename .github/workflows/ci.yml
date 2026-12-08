@@ -1,0 +1,36 @@
+name: ci
+
+# THE only workflow. It writes no runners and no steps: it hands this repo's `ci.py` folder to the
+# gha-runner reusable workflow, which spins the orchestrator and drives the Plan. Every gate (vet,
+# test, build, webui) lives in Python (`ci.py`); this file only says WHICH preset/task to run.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "what to run: all | quick | <task> (vet, test, build, webui) | comma-separated"
+        required: false
+        default: all
+      relay:
+        description: "wss://relay/ws for external mode; empty = quick tunnel"
+        required: false
+        default: ''
+
+permissions:
+  actions: write
+  contents: read
+  packages: write
+
+jobs:
+  ci:
+    uses: easydev-org/gha-runner/.github/workflows/orchestrate.yml@main
+    with:
+      path: .
+      entry: ci.py
+      # On push/PR run the full gate; on a manual dispatch honor the `targets` input.
+      targets: ${{ github.event.inputs.targets || 'all' }}
+      relay: ${{ github.event.inputs.relay || '' }}
+    secrets: inherit
