@@ -8,14 +8,16 @@ spins the runners this file names (`Task(os=...)`) and runs the Jobs.
 What it checks (the same gates the old `ci.yml` ran, now as Tasks):
 
     vet    go vet ./...            (workspace root; spans every module)
-    test   go test ./...           (workspace root)
+    test   go test ./...           (workspace root, sqlite only)
     build  go build ./...          (workspace root; CGO_ENABLED=0)
     webui  npm ci && npm run build (the embedded Svelte UI, when webui/ changed)
+    pg     go test ./... against a docker-run Postgres (the whole suite on BOTH backends)
 
 Presets (dispatch by name via the workflow's `targets`):
 
-    all        vet + test + build + webui   (the default nightly / full check)
-    quick      vet + build                  (no tests: the push-race check)
+    all        vet + test + build + webui + pg   (the default nightly / full check)
+    quick      vet + build                        (no tests: the push-race check)
+    db         test + pg                          (the backend-matrix check)
     <task>     a single Task, e.g. `test`
 
 The Go workspace has two modules (root engine + ./cli); `go vet|test|build ./...` at the workspace root
@@ -108,15 +110,44 @@ def tasks() -> list[Task]:
         ),
     )
 
-    return [vet, test, build, webui]
+    # The SAME test suite, but against a REAL Postgres: `go test ./...` with EASY_VCS_TEST_PG_DSN set,
+    # so every forBackends test (store semantics + stability + the e2e HTTP/git flows) runs on postgres
+    # too, not just sqlite. Postgres is a throwaway docker container on the runner. client_encoding=UTF8
+    # is required by this pgx + PG build (learned by running against PG 18).
+    pg = Task(
+        name="pg",
+        os="ubuntu-latest",
+        upload=ws,
+        jobs=(
+            Job(name="pg-test", kind="shell", timeout=2400,
+                shell=(
+                    "set -euo pipefail\n"
+                    "export CGO_ENABLED=0\n"
+                    "cid=$(docker run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust "
+                    "-e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:16)\n"
+                    "cleanup() { docker stop \"$cid\" >/dev/null 2>&1 || true; }\n"
+                    "trap cleanup EXIT\n"
+                    "echo 'waiting for postgres...'\n"
+                    "for i in $(seq 1 60); do\n"
+                    "  if docker exec \"$cid\" pg_isready -U postgres >/dev/null 2>&1; then echo up; break; fi\n"
+                    "  sleep 1\n"
+                    "done\n"
+                    "export EASY_VCS_TEST_PG_DSN='postgres://postgres:pg@127.0.0.1:55432/postgres?sslmode=disable&client_encoding=UTF8'\n"
+                    "go test ./...\n"
+                )),
+        ),
+    )
+
+    return [vet, test, build, webui, pg]
 
 
 def build_plan() -> Plan:
     plan = Plan()
     for t in tasks():
         plan.add(t)
-    plan.preset("all", ["vet", "test", "build", "webui"])
+    plan.preset("all", ["vet", "test", "build", "webui", "pg"])
     plan.preset("quick", ["vet", "build"])
+    plan.preset("db", ["test", "pg"])
     return plan
 
 
