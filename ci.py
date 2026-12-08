@@ -38,37 +38,21 @@ from gharunner.plan import Job, Plan, Task
 
 # The source folder shipped to each child runner. A child is a bare runner (it checks out gha-runner,
 # not this repo), so the Task uploads what the job needs. We send the whole tree minus VCS/build junk.
-_INCLUDE = [
-    "go.work", "go.work.sum",
-    "go.mod", "go.sum",
-    "*.go",
-    "cmd/**/*.go", "cli/**/*.go", "server/**/*.go", "store/**/*.go",
-    "object/**/*.go", "revision/**/*.go", "rr/**/*.go", "merge/**/*.go",
-    "gitbridge/**/*.go", "gitserver/**/*.go", "mirror/**/*.go", "transfer/**/*.go",
-    "encoding/**/*.go", "ignore/**/*.go", "syncproto/**/*.go", "blobstore/**/*.go",
-    "cli/go.mod", "cli/go.sum",
-    "webui/package.json", "webui/package-lock.json", "webui/*.js", "webui/*.ts",
-    "webui/src/**", "webui/public/**", "webui/index.html",
-    "webui/*.config.*", "webui/*.json", "webui/svelte.config.js", "webui/vite.config.*",
-]
 
-# The image task needs the FULL build context (Dockerfile + every server package +
-# the UI), so it ships the whole tree minus VCS/build junk rather than the curated
-# _INCLUDE above.
+# What every Task excludes from the upload: VCS metadata, dependency/build output, and
+# big binaries. A single >16 MiB file exceeds the relay frame cap, so a committed CLI
+# binary or a dist tarball must never be shipped.
 _IMAGE_EXCLUDE = ["**/.git/**", "**/node_modules/**", "webui/dist/**", "**/__pycache__/**",
-                  "**/*.db", "**/*.tar", "**/dist/**"]
-
-
-def _full_workspace() -> Workspace:
-    return Workspace.from_dir(".", include=["**/*"], exclude=_IMAGE_EXCLUDE)
+                  "**/*.db", "**/*.tar", "cli/cli", "dist/**"]
 
 
 def _workspace() -> Workspace:
-    return Workspace.from_dir(
-        ".",
-        include=_INCLUDE,
-        exclude=["**/.git/**", "**/node_modules/**", "webui/dist/**", "**/__pycache__/**"],
-    )
+    # Everything the Go tests/build need: the WHOLE tree minus VCS/build junk. A
+    # curated include list kept missing files (e.g. the go:embed placeholder
+    # server/ui/dist/.gitkeep, or a new package), so the gate runs against the full
+    # source. The only thing excluded is what must never cross the relay: .git,
+    # node_modules, build output, and big binaries.
+    return Workspace.from_dir(".", include=["**/*"], exclude=_IMAGE_EXCLUDE)
 
 
 def _go_env() -> dict[str, str]:
@@ -200,7 +184,7 @@ def tasks() -> list[Task]:
     image = Task(
         name="image",
         os="ubuntu-latest",
-        upload=_full_workspace(),
+        upload=ws,
         jobs=(
             Job(name="docker-build-push", kind="shell", timeout=2400,
                 env={"IMAGE_REF": image_ref},

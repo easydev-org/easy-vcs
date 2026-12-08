@@ -17,3 +17,6 @@ go.work.sum
 # python
 __pycache__/
 *.pyc
+
+# compiled CLI binary (build artifact)
+/cli/cli
