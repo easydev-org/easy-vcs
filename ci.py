@@ -192,7 +192,12 @@ def tasks() -> list[Task]:
                     "set -euo pipefail\n"
                     "sha=$(git rev-parse --short HEAD 2>/dev/null || echo manual)\n"
                     "tag=\"$IMAGE_REF:$sha\"\n"
-                    "docker build -t \"$tag\" -t \"$IMAGE_REF:latest\" .\n"
+                    # Pass a proxy through if the runner has one (empty is fine: GH
+                    # runners reach Docker Hub + npmjs directly).
+                    "docker build "
+                    "--build-arg HTTP_PROXY=\"${HTTP_PROXY:-}\" "
+                    "--build-arg HTTPS_PROXY=\"${HTTPS_PROXY:-}\" "
+                    "-t \"$tag\" -t \"$IMAGE_REF:latest\" .\n"
                     "if [ -n \"${GITHUB_TOKEN:-}\" ]; then\n"
                     "  echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u \"${GITHUB_ACTOR:-x}\" --password-stdin\n"
                     "  docker push \"$tag\"\n"

@@ -24,6 +24,10 @@ ARG ALPINE=3.24
 # handler never called!' on musl (reproduced on both golang:alpine's old npm AND
 # node:22-alpine's npm). npm is reliable on glibc. vite writes to ../server/ui/dist.
 FROM ${REGISTRY}node:22-slim AS ui
+# Optional proxy for npm (empty by default; GH runners reach npmjs directly).
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY}
 WORKDIR /ui
 COPY webui/package.json webui/package-lock.json ./
 # `npm ci || npm install`: npm ci is exact-lockfile but has a known flaky
