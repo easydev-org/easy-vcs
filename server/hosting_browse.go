@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -183,15 +184,21 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("%s is not a file", path))
 		return
 	}
-	data, err := ws.ReadBlob(entry.ID)
+	// STREAM the blob: an offloaded one is read straight from the blob store and
+	// copied to the response without ever being fully materialised in memory.
+	rc, size, err := ws.OpenBlob(entry.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Git-SHA", entry.ID.String())
+	if size > 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
+	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = io.Copy(w, rc)
 }
 
 func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {

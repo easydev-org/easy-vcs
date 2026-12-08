@@ -14,6 +14,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -171,6 +172,9 @@ type RepoStore interface {
 	// Object access (content-addressed, immutable, global).
 	WriteObject(o *object.Object) error
 	ReadObject(id object.ID) (*object.Object, error)
+	// OpenBlobStream streams an OFFLOADED blob from the external blob store
+	// (ok=false means inline; use ReadObject). Never loads the bytes into memory.
+	OpenBlobStream(id object.ID) (rc io.ReadCloser, size int64, ok bool, err error)
 	ObjectExists(id object.ID) (bool, error)
 
 	// Snapshot access.

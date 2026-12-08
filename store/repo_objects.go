@@ -99,6 +99,40 @@ func (r *Repo) WriteObjectsBatch(objs []*object.Object) error {
 	})
 }
 
+// OpenBlobStream returns a streaming reader for a blob when it is OFFLOADED to the
+// external blob store. ok=false means the object is inline (no blob store, or
+// below the threshold) — the caller should use ReadObject. It never loads the
+// offloaded bytes into memory.
+func (r *Repo) OpenBlobStream(id object.ID) (rc io.ReadCloser, size int64, ok bool, err error) {
+	var row objectRow
+	gerr := r.cs.d.gdb.Where("sha=?", id.String()).First(&row).Error
+	if errors.Is(gerr, gorm.ErrRecordNotFound) {
+		return nil, 0, false, ErrNotFound
+	}
+	if gerr != nil {
+		return nil, 0, false, gerr
+	}
+	if row.Kind != int(object.KindBlob) {
+		return nil, 0, false, nil // trees/conflicts are always inline
+	}
+	digest, isPtr := isLfsPointer(row.Content)
+	if !isPtr {
+		return nil, 0, false, nil
+	}
+	if r.cs.blobStore == nil {
+		return nil, 0, false, errors.New("store: blob is offloaded but no blob store is configured")
+	}
+	n, serr := r.cs.blobStore.Stat(context.Background(), digest)
+	if serr != nil {
+		return nil, 0, false, serr
+	}
+	rc, oerr := r.cs.blobStore.Open(context.Background(), digest)
+	if oerr != nil {
+		return nil, 0, false, oerr
+	}
+	return rc, n, true, nil
+}
+
 // ReadObject reads a global content-addressed object. When the row is an LFS
 // pointer (the bytes were offloaded to the blob store), it fetches them back and
 // returns the full object, so callers are unaware where the bytes live.

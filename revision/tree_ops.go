@@ -1,7 +1,9 @@
 package revision
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/easydev-org/easy-vcs/object"
@@ -57,6 +59,27 @@ func (w *Workspace) ReadBlob(id object.ID) ([]byte, error) {
 		return nil, fmt.Errorf("object %s is not a blob", id)
 	}
 	return o.Blob, nil
+}
+
+// OpenBlob returns a STREAMING reader for a blob plus its size. When the blob is
+// offloaded to the external blob store it streams straight from there (never
+// loaded into memory); when it is small/inline it wraps the in-memory bytes in a
+// reader. Callers that serve large files (HTTP /raw) use this so a big blob is
+// not materialised in RAM.
+func (w *Workspace) OpenBlob(id object.ID) (io.ReadCloser, int64, error) {
+	if rc, size, ok, err := w.store.OpenBlobStream(id); err != nil {
+		return nil, 0, err
+	} else if ok {
+		return rc, size, nil
+	}
+	o, err := w.store.ReadObject(id)
+	if err != nil {
+		return nil, 0, err
+	}
+	if o.Kind != object.KindBlob {
+		return nil, 0, fmt.Errorf("object %s is not a blob", id)
+	}
+	return io.NopCloser(bytes.NewReader(o.Blob)), int64(len(o.Blob)), nil
 }
 
 // WriteBlob writes a blob object and returns its id. A persistence failure is

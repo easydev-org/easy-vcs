@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -70,6 +71,16 @@ func TestBlobOffloadFileCAS(t *testing.T) {
 	sum := sha256hex(data)
 	if sz, err := fs.Stat(context.Background(), sum); err != nil || sz != int64(len(data)) {
 		t.Fatalf("blob not in file CAS: size=%d err=%v", sz, err)
+	}
+	// Streaming: OpenBlobStream serves the offloaded blob straight from the CAS.
+	rc, size, ok, err := repo.OpenBlobStream(id)
+	if err != nil || !ok || size != int64(len(data)) {
+		t.Fatalf("OpenBlobStream: ok=%v size=%d err=%v", ok, size, err)
+	}
+	defer rc.Close()
+	streamed, err := io.ReadAll(rc)
+	if err != nil || !bytes.Equal(streamed, data) {
+		t.Fatalf("file-cas stream mismatch: err=%v equal=%v", err, bytes.Equal(streamed, data))
 	}
 }
 
@@ -166,6 +177,21 @@ func TestLFSGarageE2E(t *testing.T) {
 	got, err := repo.ReadObject(obj.ID())
 	if err != nil || !bytes.Equal(got.Blob, payload) {
 		t.Fatalf("store s3 round-trip failed: err=%v equal=%v", err, got != nil && bytes.Equal(got.Blob, payload))
+	}
+
+	// 5) STREAMING: OpenBlobStream returns the bytes from S3 WITHOUT ReadObject,
+	// and the size, proving a large blob can be served without full materialise.
+	rc, size, ok, err := repo.OpenBlobStream(obj.ID())
+	if err != nil || !ok {
+		t.Fatalf("OpenBlobStream: ok=%v err=%v", ok, err)
+	}
+	defer rc.Close()
+	if size != int64(len(payload)) {
+		t.Fatalf("stream size %d != %d", size, len(payload))
+	}
+	streamed, err := io.ReadAll(rc)
+	if err != nil || !bytes.Equal(streamed, payload) {
+		t.Fatalf("stream read mismatch: err=%v equal=%v", err, bytes.Equal(streamed, payload))
 	}
 }
 
