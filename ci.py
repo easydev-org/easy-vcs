@@ -9,6 +9,8 @@ What it checks (the same gates the old `ci.yml` ran, now as Tasks):
 
     vet    go vet ./...            (workspace root; spans every module)
     test   go test ./...           (workspace root, sqlite only)
+    race   go test -race ./...      (the suite under the race detector; CGO_ENABLED=1)
+    bench  go test -bench ...       (storage/commit/concurrency benchmarks, reproducible)
     build  go build ./...          (workspace root; CGO_ENABLED=0)
     webui  npm ci && npm run build (the embedded Svelte UI, when webui/ changed)
     pg     go test ./... against a docker-run Postgres (the whole suite on BOTH backends)
@@ -17,10 +19,11 @@ What it checks (the same gates the old `ci.yml` ran, now as Tasks):
 
 Presets (dispatch by name via the workflow's `targets`):
 
-    all        vet + test + build + webui + pg + lfs   (the default nightly / full check)
+    all        vet + test + race + build + webui + pg + lfs  (the default nightly / full check)
     quick      vet + build                              (no tests: the push-race check)
     db         test + pg                                (the backend-matrix check)
     blob       test + lfs                               (the blob-store/LFS check)
+    bench      bench                                    (benchmarks only)
     image      build + image                            (build & push the container image)
     <task>     a single Task, e.g. `test`
 
@@ -79,6 +82,37 @@ def tasks() -> list[Task]:
         jobs=(
             Job(name="go-test", kind="shell", env=_go_env(), timeout=1800,
                 shell="set -euo pipefail\ngo test ./..."),
+        ),
+    )
+
+    # The SAME suite under the race detector. `-race` needs cgo (CGO_ENABLED=1, a C
+    # toolchain on the runner), so it is a separate task from the CGO_ENABLED=0 gate.
+    # A data race is a latent corruption bug, which is exactly what "industrial" has
+    # to rule out; this is the cheapest, highest-value gate to add.
+    race = Task(
+        name="race",
+        os="ubuntu-latest",
+        upload=ws,
+        jobs=(
+            Job(name="go-test-race", kind="shell", env={"CGO_ENABLED": "1"}, timeout=3600,
+                shell="set -euo pipefail\ngo test -race ./..."),
+        ),
+    )
+
+    # Benchmarks: run the storage/commit/concurrency benchmarks and print the table.
+    # This does not fail the build (a benchmark is a measurement, not an assertion) —
+    # it exists so the numbers in docs/benchmarks.md can be reproduced from CI.
+    bench = Task(
+        name="bench",
+        os="ubuntu-latest",
+        upload=ws,
+        jobs=(
+            Job(name="go-bench", kind="shell", env=_go_env(), timeout=2400,
+                shell=(
+                    "set -euo pipefail\n"
+                    "go test ./store/ ./transfer/ ./revision/ -run '^$' "
+                    "-bench . -benchtime=200x -benchmem\n"
+                )),
         ),
     )
 
@@ -219,20 +253,21 @@ def tasks() -> list[Task]:
         ),
     )
 
-    return [vet, test, build, webui, pg, lfs, image]
+    return [vet, test, race, bench, build, webui, pg, lfs, image]
 
 
 def build_plan() -> Plan:
     plan = Plan()
     for t in tasks():
         plan.add(t)
-    plan.preset("all", ["vet", "test", "build", "webui", "pg", "lfs"])
+    plan.preset("all", ["vet", "test", "race", "build", "webui", "pg", "lfs"])
     # `image` is deliberately NOT in `all`: it BUILDS+PUSHES a container image, so
     # it runs only on a real push/dispatch (see ci.yml's `targets`), never on a PR.
     plan.preset("image", ["build", "image"])
     plan.preset("quick", ["vet", "build"])
     plan.preset("db", ["test", "pg"])
     plan.preset("blob", ["test", "lfs"])
+    plan.preset("bench", ["bench"])
     return plan
 
 

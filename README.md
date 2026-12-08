@@ -22,6 +22,10 @@ dependency-light Go module.
 
 ## CI
 
+The gate includes `go test -race ./...` (a data race is a latent corruption bug) and a
+reproducible benchmark task. Current measured numbers and how to reproduce them:
+[docs/benchmarks.md](docs/benchmarks.md).
+
 The whole pipeline is Python, not YAML. `ci.py` defines the gates as gharunner Tasks —
 `vet` / `test` / `build` / `webui` / `pg` (the suite against a docker Postgres) / `lfs`
 (blob-store e2e against a docker Garage) / `image` (build + push the container image).
