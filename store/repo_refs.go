@@ -11,6 +11,63 @@ import (
 // normPath normalizes a scope path (trim slashes; "" for root).
 func normPath(p string) string { return strings.Trim(strings.TrimSpace(p), "/") }
 
+// ChainRefOwner reports a scope on the SAME ancestor-descendant chain as `path`
+// (path itself, an ancestor of it, or a descendant of it) that already defines a
+// ref NAMED `name`. A branch/tag name must be unique along that chain so that a
+// scope's projected view never contains two refs of one name — which is why a
+// name taken by a CHILD also blocks the PARENT, and vice versa. UNRELATED scopes
+// (e.g. "frontend" vs "backend") are independent and return "".
+//
+// An empty result means the name is free on this chain. Only public refs
+// (owner_user_id=0) are considered: a private draft of one user must not block
+// another's branch name.
+func (r *Repo) ChainRefOwner(path, name string) (string, bool, error) {
+	q := normPath(path)
+	// Descendants of q: for the ROOT (q=="") every non-empty path is a descendant;
+	// otherwise paths matching "q/%".
+	desc := "%"
+	if q != "" {
+		desc = q + "/%"
+	}
+	anc := ancestors(q)
+	cond := "namespace_id=? AND name=? AND owner_user_id=0 AND (path=? OR path LIKE ?"
+	args := []any{r.namespaceID, name, q, desc}
+	if len(anc) > 0 {
+		cond += " OR path IN ?"
+		args = append(args, anc)
+	}
+	cond += ")"
+	var rows []refRow
+	if err := r.cs.d.gdb.Where(cond, args...).Order("path").Find(&rows).Error; err != nil {
+		return "", false, err
+	}
+	if len(rows) == 0 {
+		return "", false, nil
+	}
+	return rows[0].Path, true, nil
+}
+
+// ancestors returns the strict ancestor scopes of q, longest first: for "a/b/c" it
+// is ["a/b", "a"] (the root "" is added by the SQL as path=? with q="" only when
+// q=="" — for q!="" the root is a real ancestor). We include "" explicitly.
+func ancestors(q string) []string {
+	if q == "" {
+		return nil
+	}
+	out := []string{}
+	cur := q
+	for {
+		i := strings.LastIndexByte(cur, '/')
+		if i < 0 {
+			out = append(out, "") // the root scope
+			break
+		}
+		cur = cur[:i]
+		out = append(out, cur)
+	}
+	return out
+}
+
 // PutRef stores a ref in its scope (r.Path; "" = root).
 func (r *Repo) PutRef(ref *Ref) error {
 	row := &refRow{NamespaceID: r.namespaceID, Path: normPath(ref.Path), Name: ref.Name, Kind: string(ref.Kind), Target: ref.Target, OwnerUserID: ref.OwnerUserID}

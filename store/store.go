@@ -207,6 +207,11 @@ type RepoStore interface {
 	ListRefs() ([]*Ref, error)
 	DeleteRefIn(path, name string) error
 	GetRefIn(path, name string) (*Ref, error)
+	// ChainRefOwner reports the scope (on path's ancestor-descendant chain) that
+	// already defines a ref named `name`, or "" when the name is free on the chain.
+	// A name must be unique along the chain (a child taking a name blocks the
+	// parent, and vice versa) so a scope's projected view never has two of a name.
+	ChainRefOwner(path, name string) (string, bool, error)
 	ListOwnRefs(path string) ([]*Ref, error)
 	// ListRefsIn returns the refs VISIBLE in a scope: root refs (projected down
 	// when hasDir reports the dir exists at the ref's tip) plus refs defined at

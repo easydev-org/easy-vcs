@@ -132,11 +132,34 @@ func (w *Workspace) WriteConflict(c *object.Conflict) (object.ID, error) {
 //
 // A tag is immutable: creating a tag with a name that already exists returns an
 // error (delete it first via DeleteRef). Branches remain re-pointable.
+// checkChainName enforces that a branch/tag NAME is unique along the scope's
+// ancestor-descendant chain (see store.ChainRefOwner): a name taken by a child
+// blocks the parent and vice versa, so no scope's projected view ever shows two
+// refs of one name. Unrelated sibling scopes remain independent.
+func (w *Workspace) checkChainName(path, name string) error {
+	owner, taken, err := w.store.ChainRefOwner(path, name)
+	if err != nil {
+		return err
+	}
+	// Re-setting a name that already lives at THIS scope is an update (move a
+	// branch, lift), not a chain conflict.
+	if taken && owner != normPathLocal(path) {
+		return fmt.Errorf("name %q is already used in scope %q on this path's chain; a branch/tag name must be unique from root to leaf", name, owner)
+	}
+	return nil
+}
+
+func normPathLocal(p string) string { return strings.Trim(strings.TrimSpace(p), "/") }
+
 func (w *Workspace) SetRef(name string, kind store.RefKind, revisionID string) (*store.Ref, error) {
+	// A TAG is immutable: re-creating one at the same scope is an error.
 	if kind == store.RefTag {
-		if existing, err := w.store.GetRef(name); err == nil && existing != nil {
+		if existing, err := w.store.GetRefIn("", name); err == nil && existing != nil && existing.Kind == store.RefTag {
 			return nil, fmt.Errorf("tag %q already exists; delete it before re-tagging", name)
 		}
+	}
+	if err := w.checkChainName("", name); err != nil {
+		return nil, err
 	}
 	r := &store.Ref{Name: name, Kind: kind, Target: revisionID}
 	if err := w.store.PutRef(r); err != nil {
@@ -149,9 +172,12 @@ func (w *Workspace) SetRef(name string, kind store.RefKind, revisionID string) (
 // A tag stays immutable within its scope.
 func (w *Workspace) SetRefIn(path, name string, kind store.RefKind, revisionID string) (*store.Ref, error) {
 	if kind == store.RefTag {
-		if existing, err := w.store.GetRefIn(path, name); err == nil && existing != nil {
+		if existing, err := w.store.GetRefIn(path, name); err == nil && existing != nil && existing.Kind == store.RefTag {
 			return nil, fmt.Errorf("tag %q already exists in scope %q; delete it before re-tagging", name, path)
 		}
+	}
+	if err := w.checkChainName(path, name); err != nil {
+		return nil, err
 	}
 	r := &store.Ref{Name: name, Kind: kind, Target: revisionID, Path: path}
 	if err := w.store.PutRef(r); err != nil {
