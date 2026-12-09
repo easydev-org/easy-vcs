@@ -1,8 +1,8 @@
 name: ci
 
-# THE only workflow. It writes no runners and no steps: it hands this repo's `ci.py` folder to the
+# THE only workflow. It writes no runners and no steps: it hands this repo's `ci.ts` folder to the
 # gha-runner reusable workflow, which spins the orchestrator and drives the Plan. Every gate (vet,
-# test, build, webui) lives in Python (`ci.py`); this file only says WHICH preset/task to run.
+# test, build, webui) lives in TypeScript (`ci.ts`); this file only says WHICH preset/task to run.
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
     uses: easydev-org/gha-runner/.github/workflows/orchestrate.yml@main
     with:
       path: .
-      entry: ci.py
+      entry: ci.ts
       # PR: the full gate (no image). Push to main: the gate PLUS the server image
       # build+push to ghcr. Manual dispatch: whatever `targets` says (default all).
       targets: ${{ github.event_name == 'push' && 'all,image' || github.event.inputs.targets || 'all' }}

@@ -1,0 +1,9 @@
+{
+  "name": "easy-vcs-ci",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "easy-action-engine": "github:easydev-org/easy-action-engine",
+    "tsx": "^4.19.0"
+  }
+}

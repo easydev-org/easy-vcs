@@ -20,3 +20,4 @@ __pycache__/
 
 # compiled CLI binary (build artifact)
 /cli/cli
+node_modules/
