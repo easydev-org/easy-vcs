@@ -168,5 +168,9 @@ const p = plan("easy-vcs")
 
 export default p;
 
+// Cap concurrent child runners so guests drain in waves rather than all at once (easy-action-engine
+// issue #18: no cap spawned every guest simultaneously and queued past the ready timeout).
+process.env.EAE_MAX_RUNNERS = process.env.EAE_MAX_RUNNERS || "4";
+
 // Drive the plan when executed under the orchestrator (GHA_CONTROL set). No-op otherwise.
 await runIfOrchestrated(p);
